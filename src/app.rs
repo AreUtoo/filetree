@@ -60,12 +60,24 @@ pub struct App {
     pub preview_scroll: usize,
     pub preview_path: Option<PathBuf>,
     pub image_preview: Option<ImagePreview>,
+    // Preview wrapping (physical rows)
+    pub preview_total_rows: usize,
+    pub preview_content_rev: u64,
+    pub preview_wrap_cache: Vec<String>,
+    pub preview_wrap_width: u16,
+    pub preview_wrap_rev: u64,
     // Quick preview panel (bottom panel, Quick Look style)
     pub quick_preview_enabled: bool,
     pub quick_preview_content: Vec<String>,
     pub quick_preview_scroll: usize,
     pub quick_preview_path: Option<PathBuf>,
     pub quick_preview_image: Option<ImagePreview>,
+    // Quick preview wrapping (physical rows)
+    pub quick_preview_total_rows: usize,
+    pub quick_preview_content_rev: u64,
+    pub quick_preview_wrap_cache: Vec<String>,
+    pub quick_preview_wrap_width: u16,
+    pub quick_preview_wrap_rev: u64,
     // Drop detection
     pub drop_buffer: String,
     pub last_char_time: std::time::Instant,
@@ -167,11 +179,21 @@ impl App {
             preview_scroll: 0,
             preview_path: None,
             image_preview: None,
+            preview_total_rows: 0,
+            preview_content_rev: 0,
+            preview_wrap_cache: Vec::new(),
+            preview_wrap_width: 0,
+            preview_wrap_rev: 0,
             quick_preview_enabled: false,
             quick_preview_content: Vec::new(),
             quick_preview_scroll: 0,
             quick_preview_path: None,
             quick_preview_image: None,
+            quick_preview_total_rows: 0,
+            quick_preview_content_rev: 0,
+            quick_preview_wrap_cache: Vec::new(),
+            quick_preview_wrap_width: 0,
+            quick_preview_wrap_rev: 0,
             drop_buffer: String::new(),
             last_char_time: std::time::Instant::now(),
             last_command: None,
@@ -667,6 +689,11 @@ impl App {
                     self.preview_scroll = 0;
                     self.preview_path = Some(path);
                     self.image_preview = None;
+                    // invalidate wrap cache
+                    self.preview_content_rev = self.preview_content_rev.wrapping_add(1);
+                    self.preview_wrap_cache.clear();
+                    self.preview_wrap_rev = 0;
+                    self.preview_total_rows = 0;
                     self.input_mode = InputMode::Preview;
                 }
                 Err(e) => {
@@ -676,6 +703,11 @@ impl App {
                         self.preview_scroll = 0;
                         self.preview_path = Some(path);
                         self.image_preview = None;
+                        // invalidate wrap cache
+                        self.preview_content_rev = self.preview_content_rev.wrapping_add(1);
+                        self.preview_wrap_cache.clear();
+                        self.preview_wrap_rev = 0;
+                        self.preview_total_rows = 0;
                         self.input_mode = InputMode::Preview;
                     } else {
                         self.message = Some(format!("Cannot read file: {}", e));
@@ -720,6 +752,11 @@ impl App {
         self.preview_path = None;
         self.preview_scroll = 0;
         self.image_preview = None;
+        self.preview_total_rows = 0;
+        self.preview_content_rev = self.preview_content_rev.wrapping_add(1);
+        self.preview_wrap_cache.clear();
+        self.preview_wrap_rev = 0;
+        self.preview_wrap_width = 0;
     }
 
     pub fn toggle_quick_preview(&mut self) {
@@ -731,6 +768,11 @@ impl App {
             self.quick_preview_path = None;
             self.quick_preview_scroll = 0;
             self.quick_preview_image = None;
+            self.quick_preview_total_rows = 0;
+            self.quick_preview_content_rev = self.quick_preview_content_rev.wrapping_add(1);
+            self.quick_preview_wrap_cache.clear();
+            self.quick_preview_wrap_rev = 0;
+            self.quick_preview_wrap_width = 0;
         }
     }
 
@@ -749,6 +791,10 @@ impl App {
             self.quick_preview_path = Some(node.path.clone());
             self.quick_preview_scroll = 0;
             self.quick_preview_image = None;
+            self.quick_preview_total_rows = 0;
+            self.quick_preview_content_rev = self.quick_preview_content_rev.wrapping_add(1);
+            self.quick_preview_wrap_cache.clear();
+            self.quick_preview_wrap_rev = 0;
             return;
         }
 
@@ -774,6 +820,10 @@ impl App {
                 self.quick_preview_content.clear();
                 self.quick_preview_path = Some(path);
                 self.quick_preview_scroll = 0;
+                self.quick_preview_total_rows = 0;
+                self.quick_preview_content_rev = self.quick_preview_content_rev.wrapping_add(1);
+                self.quick_preview_wrap_cache.clear();
+                self.quick_preview_wrap_rev = 0;
                 return;
             }
         }
@@ -795,6 +845,10 @@ impl App {
         }
         self.quick_preview_path = Some(path);
         self.quick_preview_scroll = 0;
+        self.quick_preview_total_rows = 0;
+        self.quick_preview_content_rev = self.quick_preview_content_rev.wrapping_add(1);
+        self.quick_preview_wrap_cache.clear();
+        self.quick_preview_wrap_rev = 0;
     }
 
     #[allow(dead_code)]
@@ -818,7 +872,8 @@ impl App {
     }
 
     pub fn preview_scroll_down(&mut self, visible_height: usize) {
-        if self.preview_scroll + visible_height < self.preview_content.len() {
+        let total = self.preview_total_rows.max(1);
+        if self.preview_scroll + visible_height < total {
             self.preview_scroll += 1;
         }
     }
@@ -828,7 +883,7 @@ impl App {
     }
 
     pub fn preview_page_down(&mut self, visible_height: usize) {
-        let max_scroll = self.preview_content.len().saturating_sub(visible_height);
+        let max_scroll = self.preview_total_rows.saturating_sub(visible_height);
         self.preview_scroll = (self.preview_scroll + visible_height).min(max_scroll);
     }
 

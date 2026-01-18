@@ -208,7 +208,7 @@ fn handle_preview_mode(app: &mut App, key: KeyEvent, visible_height: usize) {
         }
         KeyCode::Char('g') => app.preview_scroll = 0,
         KeyCode::Char('G') => {
-            app.preview_scroll = app.preview_content.len().saturating_sub(visible_height);
+            app.preview_scroll = app.preview_total_rows.saturating_sub(visible_height);
         }
         _ => {}
     }

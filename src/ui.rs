@@ -5,6 +5,7 @@ use ratatui::{
     widgets::{Block, Borders, Clear, List, ListItem, Paragraph},
     Frame,
 };
+use unicode_width::UnicodeWidthChar;
 
 use crate::app::{App, ConfirmAction, DeleteInfo, ImagePreview, InputMode};
 use crate::git_status::GitStatus;
@@ -169,7 +170,7 @@ fn draw_status_bar(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(stats_widget, chunks[1]);
 }
 
-fn draw_quick_preview(frame: &mut Frame, app: &App, area: Rect) {
+fn draw_quick_preview(frame: &mut Frame, app: &mut App, area: Rect) {
     // If we have an image preview, render it
     if let Some(img) = &app.quick_preview_image {
         let title = app
@@ -197,6 +198,7 @@ fn draw_quick_preview(frame: &mut Frame, app: &App, area: Rect) {
     }
 
     let visible_height = area.height.saturating_sub(2) as usize;
+    let inner_width = area.width.saturating_sub(2);
 
     let title = app
         .quick_preview_path
@@ -210,22 +212,29 @@ fn draw_quick_preview(frame: &mut Frame, app: &App, area: Rect) {
         })
         .unwrap_or_else(|| " Quick Preview ".to_string());
 
+    let need_rewrap = app.quick_preview_wrap_rev != app.quick_preview_content_rev
+        || app.quick_preview_wrap_width != inner_width;
+
+    if need_rewrap {
+        app.quick_preview_wrap_cache = wrap_content_with_gutter(&app.quick_preview_content, inner_width);
+        app.quick_preview_wrap_width = inner_width;
+        app.quick_preview_wrap_rev = app.quick_preview_content_rev;
+    }
+
+    app.quick_preview_total_rows = app.quick_preview_wrap_cache.len().max(1);
+
+    // Clamp scroll (mostly 0 in current UX, but safe on resize)
+    let max_scroll = app.quick_preview_total_rows.saturating_sub(visible_height);
+    if app.quick_preview_scroll > max_scroll {
+        app.quick_preview_scroll = max_scroll;
+    }
+
     let lines: Vec<Line> = app
-        .quick_preview_content
+        .quick_preview_wrap_cache
         .iter()
         .skip(app.quick_preview_scroll)
         .take(visible_height)
-        .enumerate()
-        .map(|(i, line)| {
-            let line_num = app.quick_preview_scroll + i + 1;
-            Line::from(vec![
-                Span::styled(
-                    format!("{:4} ", line_num),
-                    Style::default().fg(Color::DarkGray),
-                ),
-                Span::raw(line.as_str()),
-            ])
-        })
+        .map(|s| Line::from(Span::raw(s.as_str())))
         .collect();
 
     let preview = Paragraph::new(lines).block(Block::default().borders(Borders::ALL).title(title));
@@ -366,7 +375,7 @@ fn draw_delete_confirm_popup(frame: &mut Frame, info: &DeleteInfo) {
     frame.render_widget(popup, area);
 }
 
-fn draw_preview(frame: &mut Frame, app: &App) -> usize {
+fn draw_preview(frame: &mut Frame, app: &mut App) -> usize {
     // If we have an image preview, use the image preview renderer
     if app.image_preview.is_some() {
         return draw_image_preview(frame, app);
@@ -378,6 +387,7 @@ fn draw_preview(frame: &mut Frame, app: &App) -> usize {
         .split(frame.area());
 
     let visible_height = chunks[0].height.saturating_sub(2) as usize;
+    let inner_width = chunks[0].width.saturating_sub(2);
 
     let title = app
         .preview_path
@@ -385,22 +395,29 @@ fn draw_preview(frame: &mut Frame, app: &App) -> usize {
         .map(|p| format!(" {} ", p.display()))
         .unwrap_or_else(|| " Preview ".to_string());
 
+    let need_rewrap =
+        app.preview_wrap_rev != app.preview_content_rev || app.preview_wrap_width != inner_width;
+
+    if need_rewrap {
+        app.preview_wrap_cache = wrap_content_with_gutter(&app.preview_content, inner_width);
+        app.preview_wrap_width = inner_width;
+        app.preview_wrap_rev = app.preview_content_rev;
+    }
+
+    app.preview_total_rows = app.preview_wrap_cache.len().max(1);
+
+    // Clamp scroll on resize / recompute
+    let max_scroll = app.preview_total_rows.saturating_sub(visible_height);
+    if app.preview_scroll > max_scroll {
+        app.preview_scroll = max_scroll;
+    }
+
     let lines: Vec<Line> = app
-        .preview_content
+        .preview_wrap_cache
         .iter()
         .skip(app.preview_scroll)
         .take(visible_height)
-        .enumerate()
-        .map(|(i, line)| {
-            let line_num = app.preview_scroll + i + 1;
-            Line::from(vec![
-                Span::styled(
-                    format!("{:4} ", line_num),
-                    Style::default().fg(Color::DarkGray),
-                ),
-                Span::raw(line.as_str()),
-            ])
-        })
+        .map(|s| Line::from(Span::raw(s.as_str())))
         .collect();
 
     let preview = Paragraph::new(lines).block(Block::default().borders(Borders::ALL).title(title));
@@ -408,17 +425,12 @@ fn draw_preview(frame: &mut Frame, app: &App) -> usize {
     frame.render_widget(preview, chunks[0]);
 
     // Status bar
-    let total_lines = app.preview_content.len();
-    let current_line = app.preview_scroll + 1;
-    let percent = if total_lines > 0 {
-        (current_line * 100) / total_lines
-    } else {
-        100
-    };
+    let current_row = app.preview_scroll + 1;
+    let percent = (current_row * 100) / app.preview_total_rows.max(1);
 
     let status = format!(
-        " Line {}/{} ({}%) | j/k:scroll  f/b:page  g/G:top/bottom  q/Esc:close ",
-        current_line, total_lines, percent
+        " Row {}/{} ({}%) | j/k:scroll  f/b:page  g/G:top/bottom  q/Esc:close ",
+        current_row, app.preview_total_rows.max(1), percent
     );
     let status_widget = Paragraph::new(status).style(Style::default().bg(Color::DarkGray));
 
@@ -426,6 +438,75 @@ fn draw_preview(frame: &mut Frame, app: &App) -> usize {
 
     visible_height
 }
+
+fn wrap_line(line: &str, width: u16) -> Vec<String> {
+    use unicode_width::UnicodeWidthChar;
+
+    if width == 0 {
+        return vec![String::new()];
+    }
+
+    let mut out: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut current_w: usize = 0;
+    let max_w = width as usize;
+
+    for ch in line.chars() {
+        let w = UnicodeWidthChar::width(ch).unwrap_or(0);
+
+        // // If adding this char would exceed the width, commit the current chunk first
+        if current_w + w > max_w && !current.is_empty() {
+            out.push(current);
+            current = String::new();
+            current_w = 0;
+        }
+
+        current.push(ch);
+        current_w += w;
+    }
+
+    out.push(current);
+
+    if out.is_empty() {
+        out.push(String::new());
+    }
+
+    out
+}
+
+fn wrap_content_with_gutter(content: &[String], inner_width: u16) -> Vec<String> {
+    // Line number digits (min 4) + space for " | "
+    let total_lines = content.len().max(1);
+    let digits = total_lines.to_string().len().max(4);
+    let gutter_width = (digits + 3) as u16; // "1234 | " = digits + 3
+
+    // Actual available width for the text content
+    let text_width = inner_width.saturating_sub(gutter_width).max(1);
+
+    let mut out: Vec<String> = Vec::new();
+
+    for (i, line) in content.iter().enumerate() {
+        let chunks = wrap_line(line, text_width);
+        let line_no = i + 1;
+
+        for (j, chunk) in chunks.into_iter().enumerate() {
+            if j == 0 {
+                // First wrapped row: show the line number
+                out.push(format!("{:>width$} | {}", line_no, chunk, width = digits));
+            } else {
+                // Continuation rows: hide the line number and keep the gutter aligned
+                out.push(format!("{:width$} | {}", "", chunk, width = digits));
+            }
+        }
+    }
+
+    if out.is_empty() {
+        out.push(String::new());
+    }
+
+    out
+}
+
 
 fn draw_image_preview(frame: &mut Frame, app: &App) -> usize {
     let area = frame.area();
