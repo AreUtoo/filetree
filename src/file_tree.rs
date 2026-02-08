@@ -36,27 +36,33 @@ impl FileNode {
 
         self.children.clear();
         let mut entries: Vec<_> = fs::read_dir(&self.path)?
-            .filter_map(|e| e.ok())
-            .filter(|e| {
-                show_hidden
-                    || e.file_name()
-                        .to_str()
-                        .map(|s| !s.starts_with('.'))
-                        .unwrap_or(true)
+            .filter_map(|e| {
+                let entry = e.ok()?;
+                // Filter and get metadata in one pass
+                let is_hidden = entry
+                    .file_name()
+                    .to_str()
+                    .map(|s| s.starts_with('.'))
+                    .unwrap_or(false);
+                if !show_hidden && is_hidden {
+                    return None;
+                }
+                // Pre-fetch file_type to avoid is_dir() syscalls during sort
+                let file_type = entry.file_type().ok()?;
+                Some((entry, file_type.is_dir()))
             })
             .collect();
 
-        entries.sort_by(|a, b| {
-            let a_is_dir = a.path().is_dir();
-            let b_is_dir = b.path().is_dir();
-            match (a_is_dir, b_is_dir) {
-                (true, false) => std::cmp::Ordering::Less,
-                (false, true) => std::cmp::Ordering::Greater,
+        // Sort by: directories first, then by name (no syscalls needed)
+        entries.sort_by(
+            |(a, a_is_dir), (b, b_is_dir)| match (*b_is_dir, *a_is_dir) {
+                (true, false) => std::cmp::Ordering::Greater,
+                (false, true) => std::cmp::Ordering::Less,
                 _ => a.file_name().cmp(&b.file_name()),
-            }
-        });
+            },
+        );
 
-        for entry in entries {
+        for (entry, _) in entries {
             self.children
                 .push(FileNode::new(entry.path(), self.depth + 1));
         }
@@ -182,12 +188,64 @@ impl FileTree {
     }
 
     pub fn refresh(&mut self) -> anyhow::Result<()> {
+        // Collect expanded paths before refresh
+        let expanded_paths = self.collect_expanded_paths();
+
         let root_path = self.root.path.clone();
         self.root = FileNode::new(root_path, 0);
         self.root.expanded = true;
         self.root.load_children(self.show_hidden)?;
+
+        // Restore expanded state
+        for path in &expanded_paths {
+            Self::restore_expanded_recursive(&mut self.root, path, self.show_hidden);
+        }
+
         self.rebuild_flat_list();
         Ok(())
+    }
+
+    /// Collect all expanded directory paths
+    fn collect_expanded_paths(&self) -> Vec<PathBuf> {
+        let mut paths = Vec::new();
+        Self::collect_expanded_recursive(&self.root, &mut paths);
+        paths
+    }
+
+    fn collect_expanded_recursive(node: &FileNode, paths: &mut Vec<PathBuf>) {
+        if node.is_dir && node.expanded {
+            paths.push(node.path.clone());
+            for child in &node.children {
+                Self::collect_expanded_recursive(child, paths);
+            }
+        }
+    }
+
+    fn restore_expanded_recursive(node: &mut FileNode, target_path: &Path, show_hidden: bool) {
+        if !node.is_dir {
+            return;
+        }
+
+        if node.path == target_path {
+            node.expanded = true;
+            if node.children.is_empty() {
+                let _ = node.load_children(show_hidden);
+            }
+            return;
+        }
+
+        // Check if target_path is under this node
+        if target_path.starts_with(&node.path) {
+            if !node.expanded {
+                node.expanded = true;
+                if node.children.is_empty() {
+                    let _ = node.load_children(show_hidden);
+                }
+            }
+            for child in &mut node.children {
+                Self::restore_expanded_recursive(child, target_path, show_hidden);
+            }
+        }
     }
 
     pub fn set_show_hidden(&mut self, show_hidden: bool) -> anyhow::Result<()> {
